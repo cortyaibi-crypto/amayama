@@ -128,6 +128,8 @@
   }
   .copybtn:active{transform:translateY(1px)}
 
+  .tiny-note{margin:8px 0 0;font-size:12.5px;color:var(--muted);text-align:center}
+
   /* ---------- 管理者用 ---------- */
   details.adv{
     margin-top:34px;background:#fff;border-radius:16px;border:1px solid var(--line);
@@ -215,7 +217,7 @@
         <span class="g">1</span>
         <div>
           <b>保存されたファイルを開く</b>
-          <small>「ダウンロード」フォルダに <code>amayama-auto.bat</code>（Macは <code>amayama-auto.command</code>）が入っています。</small>
+          <small>「ダウンロード」フォルダに <code>amayama-auto.bat</code> が入っています（Macは <code>amayama-auto.command</code>）。</small>
         </div>
       </li>
       <li>
@@ -270,8 +272,19 @@
       <h3>そのまま送れる完了報告</h3>
       <pre id="reportText"></pre>
       <button class="copybtn" id="copyBtn" type="button">📋 この文面をコピーする</button>
+      <p class="tiny-note">上のチェックが入っている項目だけが文面に入ります。</p>
     </div>
   </section>
+
+  <details class="adv">
+    <summary>うまくいかないとき（こまったら開いてください）</summary>
+    <div class="adv-body">
+      <p><b>黒い画面がすぐ閉じてしまう：</b>もう一度ダブルクリックしてください。何度も閉じる場合は、Pythonの案内に従って入れ直してください（最初の1回だけです）。</p>
+      <p><b>「図面のリンクが見つかりません」と出た：</b>型式の一覧のページを見ています。車種 → 型式 → グレード と進んで、図面が並ぶページを開いてから Enter を押してください。</p>
+      <p><b>途中で止まった・失敗が出た：</b>黒い画面を閉じて、もう一度ダブルクリックすると<b>続きから</b>撮ります（撮影済みの画像はそのまま残ります）。</p>
+      <p><b>ロボット確認（画像選び）が出た：</b>ブラウザの画面で人が解除してください。自動で突破する仕組みは入れていません。</p>
+    </div>
+  </details>
 
   <!-- 管理者・確認用 -->
   <details class="adv">
@@ -554,8 +567,16 @@
   $("#keepDate").textContent = keepLabel;
 
   /* ---------- 報告文 ---------- */
+  function checkState() {
+    var out = {};
+    Array.prototype.forEach.call(document.querySelectorAll("[data-check]"), function (el) {
+      out[el.getAttribute("data-check")] = !!el.checked;
+    });
+    return out;
+  }
   function reportText() {
     var p = presets();
+    var c = checkState();
     var lines = [];
     lines.push("お世話になっております。");
     lines.push("amayamaの図面スクショ撮影が完了しました。");
@@ -565,8 +586,8 @@
     if (p.url) lines.push("・ページ：" + p.url);
     lines.push("・1グレード＝1フォルダでまとめてあります");
     lines.push("・各セクションは左上から順に、全画面で撮影しています");
-    lines.push("・Google Drive の指定フォルダに格納しました");
-    lines.push("・元データは " + (today.getFullYear() + "年" + keepLabel) + " まで手元に保管します");
+    if (c.drive) lines.push("・Google Drive の指定フォルダに格納しました");
+    if (c.keep) lines.push("・元データは " + today.getFullYear() + "年" + keepLabel + " まで手元に保管します");
     lines.push("");
     lines.push("ご確認のほど、よろしくお願いいたします。");
     return lines.join("\n");
@@ -606,7 +627,7 @@
   }
 
   Array.prototype.forEach.call(document.querySelectorAll("[data-check]"), function (el) {
-    el.addEventListener("change", saveState);
+    el.addEventListener("change", function () { saveState(); refreshReport(); });
   });
   ["pModel", "pGrade", "pUrl", "pDrive"].forEach(function (id) {
     $("#" + id).addEventListener("input", function () { refreshReport(); saveState(); });
