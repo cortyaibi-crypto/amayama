@@ -412,21 +412,17 @@
     return a;
   }
 
-  function buildBat() {
-    var args = argsArray().join(" ");
+  function buildBat(usePreset) {
+    var args = usePreset ? argsArray().join(" ") : "";
     var url = scriptUrl();
     return [
 '@echo off',
 'setlocal enabledelayedexpansion',
 'chcp 65001 >nul',
-'title amayama 図面 さつえい',
+'title amayama auto capture',
 'echo ============================================================',
-'echo   amayama 図面の撮影をはじめます',
+'echo   amayama auto capture tool',
 'echo ============================================================',
-'echo.',
-'echo   1. これからブラウザがひらきます',
-'echo   2. 車種、型式、グレードの順にクリックして、図面一覧をひらいてください',
-'echo   3. この黒い画面にもどって、Enter キーを押してください',
 'echo.',
 'set "WORK=%USERPROFILE%\\amayama-auto"',
 'set "SCRIPT_URL=' + url + '"',
@@ -434,8 +430,8 @@
 'cd /d "%WORK%"',
 '',
 'set "PY="',
-'python -V >nul 2>nul && set "PY=python"',
-'if not defined PY py -V >nul 2>nul && set "PY=py"',
+'python -c "import sys; sys.exit(0)" >nul 2>nul && set "PY=python"',
+'if not defined PY py -3 -c "import sys; sys.exit(0)" >nul 2>nul && set "PY=py -3"',
 'if not defined PY (',
 '  echo Python was not found. Trying automatic install with winget ...',
 '  where winget >nul 2>nul',
@@ -453,7 +449,7 @@
 '',
 'if exist "%WORK%\\.installed" goto RUN',
 'echo.',
-'echo [準備 1/2] はじめての準備をしています。数分かかります...',
+'echo [1/2] First-time setup (may take a few minutes)...',
 '%PY% -m pip install --quiet --upgrade pip',
 '%PY% -m pip install --quiet playwright',
 '%PY% -m playwright install chromium',
@@ -461,7 +457,7 @@
 ':RUN',
 '',
 'echo.',
-'echo [準備 2/2] 撮影ツールをとりよせています ...',
+'echo [2/2] Downloading latest script ...',
 'powershell -NoProfile -ExecutionPolicy Bypass -Command "try { Invoke-WebRequest -UseBasicParsing -Uri \'%SCRIPT_URL%\' -OutFile \'%WORK%\\amayama_auto.py\' } catch { exit 1 }"',
 'if not exist "%WORK%\\amayama_auto.py" (',
 '  echo Could not download the script. Check your network and run this file again.',
@@ -469,16 +465,16 @@
 '  exit /b 1',
 ')',
 '',
-'%PY% "%WORK%\\amayama_auto.py" ' + args,
+'%PY% "%WORK%\\amayama_auto.py"' + (args ? ' ' + args : ''),
 '',
 'echo.',
-'echo おわりました。この画面は閉じてOKです。',
+'echo Done. You can close this window.',
 'pause'
     ].join("\r\n") + "\r\n";
   }
 
-  function buildCmd() {
-    var args = argsArray().join(" ");
+  function buildCmd(usePreset) {
+    var args = usePreset ? argsArray().join(" ") : "";
     var url = scriptUrl();
     return [
 '#!/bin/bash',
@@ -519,14 +515,15 @@
 '  exit 1',
 'fi',
 '',
-'python3 amayama_auto.py ' + args,
+'python3 amayama_auto.py' + (args ? ' ' + args : ''),
 '',
 'echo "終了しました。"',
 'read -r -p "Enter で閉じます > " _'
     ].join("\n") + "\n";
   }
 
-  function fileStem() {
+  function fileStem(usePreset) {
+    if (!usePreset) return "amayama-auto";
     var p = presets();
     var base = sanitizeName(p.grade || p.model || "");
     return base ? "amayama-" + base : "amayama-auto";
@@ -536,23 +533,23 @@
     return /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   }
 
-  function saveBat() {
-    download(fileStem() + ".bat", buildBat());
+  function saveBat(usePreset) {
+    download(fileStem(usePreset) + ".bat", buildBat(usePreset));
     toast("Windows用のファイルを保存しました");
   }
-  function saveCmd() {
-    download(fileStem() + ".command", buildCmd());
+  function saveCmd(usePreset) {
+    download(fileStem(usePreset) + ".command", buildCmd(usePreset));
     toast("Mac用のファイルを保存しました");
   }
 
-  $("#dlWin").addEventListener("click", saveBat);
-  $("#dlMac").addEventListener("click", saveCmd);
+  $("#dlWin").addEventListener("click", function () { saveBat(false); });
+  $("#dlMac").addEventListener("click", function () { saveCmd(false); });
   $("#dlPreset").addEventListener("click", function () {
-    saveBat();
+    saveBat(true);
     saveState();
   });
   $("#dlPresetMac").addEventListener("click", function () {
-    saveCmd();
+    saveCmd(true);
     saveState();
   });
 
