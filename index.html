@@ -819,17 +819,27 @@
     const hasHeader = norm.some(h => /担当|記名|ワーカー|型式|グレード|フォルダ|完了/.test(h));
     const idx = hasHeader ? {
       assignee: find("担当", "記名", "ワーカー", "作業者"),
-      model: find("型式", "車種", "シャシ"),
+      maker: find("車種", "メーカー", "ブランド"),
+      model: find("型式", "シャシ"),
       grade: find("グレード"),
       folder: find("フォルダ", "drive", "Drive", "格納"),
       done: find("完了", "フラグ"),
-    } : { assignee: -1, model: 1, grade: 4, folder: 5, done: 6 };
+    } : { assignee: -1, maker: -1, model: 1, grade: 4, folder: 5, done: 6 };
 
+    const cell = (r, i) => (i >= 0 ? String(r[i] || "").trim() : "");
+    const carName = r => {
+      const mk = cell(r, idx.maker);
+      const md = cell(r, idx.model);
+      if (!mk || idx.maker === idx.model) return md || mk;
+      if (!md) return mk;
+      if (md.indexOf(mk) === 0) return md;
+      return mk + " " + md;
+    };
     const body = hasHeader ? matrix.slice(1) : matrix;
     return body.map((r, i) => ({
       no: i + 1,
-      assignee: idx.assignee >= 0 ? String(r[idx.assignee] || "").trim() : "",
-      model: idx.model >= 0 ? String(r[idx.model] || "").trim() : "",
+      assignee: cell(r, idx.assignee),
+      model: carName(r),
       grade: idx.grade >= 0 ? String(r[idx.grade] || "").trim() : "",
       folder: idx.folder >= 0 ? String(r[idx.folder] || "").trim() : "",
       done: idx.done >= 0 ? String(r[idx.done] || "").trim() : "",
