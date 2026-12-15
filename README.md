@@ -2,7 +2,7 @@
 
 amayama の純正部品カタログ（図面ページ）を **1グレード＝1フォルダ・全画面・左上から順** にまとめて撮るための、静的HTMLツールです。
 
-公開URL: https://cortyaibi-crypto.github.io/ayama/
+公開URL: https://cortyaibi-crypto.github.io/amayama/
 
 ## できること
 
