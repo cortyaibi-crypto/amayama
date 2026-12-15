@@ -664,11 +664,14 @@
 
   function copyText(text) {
     text = String(text == null ? "" : text);
-    const done = () => toast("コピーしました");
+    // 広い環境で動くよう、まず execCommand（textarea + select）で試す
+    if (legacyCopy(text)) { toast("コピーしました"); return; }
     if (navigator.clipboard && window.isSecureContext) {
-      navigator.clipboard.writeText(text).then(done).catch(() => legacyCopy(text));
+      navigator.clipboard.writeText(text)
+        .then(() => toast("コピーしました"))
+        .catch(() => toast("コピーできませんでした。長押しで選択してコピーしてください"));
     } else {
-      legacyCopy(text);
+      toast("コピーできませんでした。長押しで選択してコピーしてください");
     }
   }
   function legacyCopy(text) {
@@ -676,8 +679,10 @@
     ta.value = text;
     ta.setAttribute("readonly", "");
     ta.style.position = "fixed";
-    ta.style.top = "-1000px";
+    ta.style.top = "0";
     ta.style.left = "0";
+    ta.style.width = "1px";
+    ta.style.height = "1px";
     ta.style.opacity = "0";
     document.body.appendChild(ta);
     ta.focus();
@@ -686,7 +691,7 @@
     let ok = false;
     try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
     document.body.removeChild(ta);
-    toast(ok ? "コピーしました" : "コピーできませんでした。長押しで選択してコピーしてください");
+    return !!ok;
   }
   function download(filename, content, mime) {
     const blob = new Blob([content], { type: mime || "text/plain;charset=utf-8" });
