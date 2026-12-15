@@ -382,7 +382,7 @@
     <div class="card-b">
       <div class="row">
         <div class="field wide">
-          <label class="lb" for="gradeUrl">amayama グレードページURL <span style="color:var(--accent)">※必須</span></label>
+          <label class="lb" for="gradeUrl">amayama グレードページURL <span style="color:var(--muted)">（空のままなら、ブラウザで選ぶモード）</span></label>
           <input type="text" id="gradeUrl" placeholder="https://www.amayama.com/en/genuine-catalogs/epc/..." autocomplete="off" spellcheck="false">
         </div>
         <div class="field">
@@ -1445,11 +1445,14 @@
     const folder = $("#folderName").value.trim();
     const drive = $("#driveUrl").value.trim();
     const price = parseInt($("#calcPrice").value, 10) || 100;
-    const a = [`--grade-url "${escapeArg(url)}"`];
-    if (model) a.push(`--model "${escapeArg(model)}"`);
-    if (grade) a.push(`--grade "${escapeArg(grade)}"`);
-    if (folder) a.push(`--folder "${escapeArg(folder)}"`);
-    if (drive) a.push(`--drive-url "${escapeArg(drive)}"`);
+    const a = [];
+    if (url) {
+      a.push(`--grade-url "${escapeArg(url)}"`);
+      if (model) a.push(`--model "${escapeArg(model)}"`);
+      if (grade) a.push(`--grade "${escapeArg(grade)}"`);
+      if (folder) a.push(`--folder "${escapeArg(folder)}"`);
+      if (drive) a.push(`--drive-url "${escapeArg(drive)}"`);
+    }
     a.push(`--price ${price}`);
     return a;
   }
@@ -1575,7 +1578,7 @@ read -r -p "Enter で閉じます > " _
 
   function checkReady() {
     const url = $("#gradeUrl").value.trim();
-    if (!url) { toast("まず amayama のグレードページURLを入れてください"); $("#gradeUrl").focus(); return false; }
+    if (!url) { pullConfigFromInputs(); save(); return true; }
     if (url.indexOf("/genuine-catalogs/epc/") < 0) {
       if (!confirm("URLに「/genuine-catalogs/epc/」が含まれていません。このまま保存しますか？")) return false;
     }
