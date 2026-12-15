@@ -315,34 +315,34 @@
       <div class="num">01</div>
       <div>
         <h2>担当の型式を決める</h2>
-        <p>スプレッドシートを読むか、セルをコピペするか、手入力。どれでも同じ先に進めます。</p>
+        <p>スプレッドシートのセルを貼り付けるか、CSVを読み込むか、手入力。どれでも同じ先に進めます。</p>
       </div>
     </div>
     <div class="card-b">
-      <div class="row">
-        <div class="field wide">
-          <label class="lb" for="sheetId">スプレッドシートID（公開・リンク共有のもの）</label>
-          <input type="text" id="sheetId" placeholder="例: 1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789" autocomplete="off" spellcheck="false">
-        </div>
-        <div class="field narrow">
-          <label class="lb" for="sheetGid">シート gid（任意）</label>
-          <input type="text" id="sheetGid" placeholder="0" autocomplete="off" spellcheck="false">
-        </div>
-        <div>
-          <button class="btn" id="btnSheet">🔄 シートを読む</button>
-        </div>
+      <label class="lb" for="pasteArea">① スプレッドシートの担当範囲をコピーして、ここに貼り付け</label>
+      <textarea id="pasteArea" placeholder="担当&#9;車種&#9;型式&#9;年式&#9;グレード&#9;フォルダ&#9;完了&#10;（シート上で範囲選択 → Ctrl+C → ここで Ctrl+V。タブ区切り・CSVどちらでもOK）"></textarea>
+      <div class="btn-row">
+        <button class="btn primary" id="btnPasteParse">この内容を読み込む</button>
+        <label class="btn sm" for="csvFile" style="margin:0">📄 CSVファイルを選ぶ</label>
+        <input type="file" id="csvFile" accept=".csv,.tsv,.txt,text/csv" class="sr">
       </div>
-      <p class="hint">
-        読み込めないときは、スプレッドシートの該当範囲を選択してコピー（Ctrl+C）し、下の欄に貼り付けてください。タブ区切り・CSVどちらでも解釈します。
-      </p>
 
       <details class="more" id="pasteWrap">
-        <summary>コピペで読み込む（うまく読めないとき）</summary>
-        <label class="lb" for="pasteArea" style="margin-top:10px">貼り付け欄（1行目が見出し行なら自動で見出しとして扱います）</label>
-        <textarea id="pasteArea" placeholder="担当&#9;車種&#9;型式&#9;年式&#9;グレード&#9;フォルダ&#9;完了&#10;（スプレッドシートのセルをそのまま貼り付け）"></textarea>
-        <div class="btn-row">
-          <button class="btn sm" id="btnPasteParse">この内容を読み込む</button>
+        <summary>公開スプレッドシートのIDから直接読む（うまくいかないことがあります）</summary>
+        <div class="row" style="margin-top:10px">
+          <div class="field wide">
+            <label class="lb" for="sheetId">スプレッドシートID（リンク共有のもの）</label>
+            <input type="text" id="sheetId" placeholder="例: 1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789" autocomplete="off" spellcheck="false">
+          </div>
+          <div class="field narrow">
+            <label class="lb" for="sheetGid">シート gid（任意）</label>
+            <input type="text" id="sheetGid" placeholder="0" autocomplete="off" spellcheck="false">
+          </div>
+          <div>
+            <button class="btn" id="btnSheet">🔄 シートを読む</button>
+          </div>
         </div>
+        <p class="hint">Googleの仕様上、ブラウザから他のサイトのシートを直接読むのは制限されます。読めなかったときは上の貼り付けか CSV を使ってください。</p>
       </details>
 
       <div class="row" style="margin-top:14px">
@@ -905,9 +905,8 @@
       fb.hidden = false;
       $("#sheetFallbackText").innerHTML =
         `このページ（静的サイト）からは、そのシートを読めませんでした（${esc(e.message)}）。<br>` +
-        `スプレッドシートを開いて担当範囲をコピーし、<strong>「コピペで読み込む」</strong>を開いて貼り付けてください。` +
-        `セル範囲ならタブ区切りのまま貼れて、同じように読み込めます。`;
-      $("#pasteWrap").open = true;
+        `スプレッドシートを開いて担当範囲を選び、コピーして<strong>上の貼り付け欄</strong>に貼り付けてください（タブ区切りのまま読めます）。`;
+      $("#pasteArea").focus();
     } finally {
       btn.disabled = false; btn.textContent = "🔄 シートを読む";
     }
@@ -920,6 +919,22 @@
     state.sheet = mapped;
     save(); renderSheet();
     toast(`${mapped.length}行を読み込みました`);
+  });
+
+  $("#csvFile").addEventListener("change", e => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    const r = new FileReader();
+    r.onload = () => {
+      const rows = parseDelimited(String(r.result));
+      const mapped = mapSheetRows(rows);
+      if (!mapped.length) { toast("読み取れる行がありませんでした"); return; }
+      state.sheet = mapped;
+      save(); renderSheet();
+      toast(`${mapped.length}行を読み込みました`);
+    };
+    r.readAsText(f, "utf-8");
+    e.target.value = "";
   });
 
   $("#fAssignee").addEventListener("input", () => { if (state.sheet.length) renderSheet(); });
