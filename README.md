@@ -52,8 +52,18 @@ python amayama_auto.py \
 - `index.html` … このツール本体（GitHub Pages で配信）
 - `amayama_auto.py` … 撮影スクリプト（単体でもダウンロード可）
 
+## 公開の仕組み
+
+GitHub Pages の公開元は **`gh-pages` ブランチ**（`/`）です。更新するときは `main` と `gh-pages` の両方に同じ内容を push してください。
+
+```bash
+git push origin main
+git push origin main:gh-pages
+```
+
 ## 注意
 
 - サイトの利用規約と、依頼された枚数・納期を守って使ってください。
 - 1グレード1フォルダを崩さないこと。混ざると撮り直しになります。
 - 画像は最低1週間は手元に保管（`retention_meta.json` が目安）。
+- このリポジトリには、特定の個人・取引先・スプレッドシートID・DriveフォルダURLなどの実データを含めていません。
