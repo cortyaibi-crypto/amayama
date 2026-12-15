@@ -939,7 +939,7 @@
       const doc = new DOMParser().parseFromString(text, "text/html");
       anchors = Array.from(doc.querySelectorAll("a[href]")).map(a => [a.getAttribute("href"), (a.textContent || "").replace(/\s+/g, " ").trim()]);
     } else {
-      anchors = text.split("\n").map(line => line.trim()).filter(Boolean).map(u => [u, ""]);
+      anchors = text.split(/[\s、,]+/).map(line => line.trim()).filter(Boolean).map(u => [u, ""]);
     }
     const base = (baseUrl || "").replace(/\/+$/, "");
     anchors.forEach(([href, label]) => {
@@ -1122,9 +1122,13 @@
     state.grades.forEach(g => {
       const k = (g.folder || "").toLowerCase();
       if (!k) return;
-      map.set(k, (map.get(k) || 0) + 1);
+      const cur = map.get(k) || { count: 0, name: g.folder };
+      cur.count += 1;
+      map.set(k, cur);
     });
-    return new Set(Array.from(map.entries()).filter(([, n]) => n > 1).map(([k]) => k));
+    const out = new Map();
+    map.forEach((v, k) => { if (v.count > 1) out.set(k, v.name); });
+    return out;
   }
   function folderDup(a, b) {
     return (a.folder || "").toLowerCase() === (b.folder || "").toLowerCase();
@@ -1184,7 +1188,7 @@
     });
     $("#boardEmpty").hidden = state.grades.length > 0;
     if (dupes.size) {
-      $("#folderWarn").innerHTML = `<span style="color:var(--danger)">⚠ 同じフォルダ名のグレードが複数あります（${esc(Array.from(dupes).join(", "))}）。1グレード1フォルダに分けてください。</span>`;
+      $("#folderWarn").innerHTML = `<span style="color:var(--danger)">⚠ 同じフォルダ名のグレードが複数あります（${esc(Array.from(dupes.values()).join("、"))}）。1グレード1フォルダに分けてください。</span>`;
     } else {
       $("#folderWarn").textContent = "フォルダ名は「型式_グレード」で自動的に入ります。1グレード1フォルダを守るため、重複はその場で警告します。";
     }
