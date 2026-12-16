@@ -9,12 +9,22 @@ amayama 図面スクショ 鬼強化版 (amayama_auto.py)
   - retention_meta.json (1週間保管)
   - 途中終了したら再実行で「続きから」(撮影済みは上書きしない)
   - reCAPTCHA は自動突破しない。人が画面で解除して Enter。
-  - 既定のアクセス間隔 1.5 秒 (レート制限・認証誘発を避ける安全側)
+  - 既定は穏やかモード (間隔5秒以上・並列1)。実機でロボット判定が
+    出たため、速さより「判定されない・止まったら叩き続けない」を優先。
+    従来の速さに戻す場合は --no-gentle を明示する。
 
 鬼強化ポイント:
+  - 専用ブラウザプロファイル (既定 ~/.amayama-auto/profile) に
+    Cookie/セッションを保持。人が一度通したロボット確認やログイン状態が
+    次回以降も残る (--profile-dir / --no-persistent で変更可)。
+    プロファイルは納品フォルダには混ぜない。
+  - 403/429 や解除できないロボット確認では再試行で叩き続けず即停止し、
+    理由 (HTTPステータス・判定画面の有無) と切り分け案内を report に残す。
+    撮影済みと manifest は保持され、再実行で続きから再開できる。
   - 固定sleep依存を減らし「描画完了待ち」(画像ロード完了・フォント・
     ネットワーク静止・遅延読み込みスクロール) で撮る
-  - 失敗は指数バックオフ + ジッタで自動再試行 (429/403 は長め)
+    (穏やかモードではスクロール量を減らす)
+  - ブロック以外の失敗は指数バックオフ + ジッタで自動再試行
   - 空白/真っ白・極小・重複(ハッシュ)画像を自動検出して再撮影キューへ
   - manifest.json / manifest.csv / 完了レポート(html+txt) を自動生成
   - 複数グレードのキュー連続処理 (CSV/TSV貼り付け/JSON)
@@ -54,8 +64,10 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urljoin, urlparse, unquote
 
-VERSION = "2.0.0-oni"
-DEFAULT_INTERVAL = 1.5          # 秒。現行仕様の既定を維持
+VERSION = "2.1.0-oni"
+DEFAULT_INTERVAL = 1.5          # --no-gentle 時の既定 (現行互換)
+GENTLE_INTERVAL = 5.0           # 穏やかモードの最小間隔・秒
+DEFAULT_PROFILE_DIR = str(Path.home() / ".amayama-auto" / "profile")
 DEFAULT_OUTPUT_ROOT = str(Path.home() / "amayama_shots")  # 現行互換
 RETENTION_DAYS = 7
 AMAYAMA_HOSTS = ("amayama.com",)  # サブドメインも許可
@@ -986,6 +998,15 @@ def write_reports(folder: Path, job: GradeJob, manifest: dict, verify: dict) -> 
     ]
     for c in verify["checks"]:
         lines.append(f"  [{'OK' if c['ok'] else 'NG'}] {c['name']}: {c['detail']}")
+    blocked = manifest.get("last_blocked")
+    if blocked:
+        lines += ["", "ブロックにより停止 (再試行で叩き続けないため即停止しました):",
+                  f"  理由: {blocked.get('reason', '')}",
+                  f"  HTTPステータス: {blocked.get('http_status') or '不明'}",
+                  f"  ロボット判定画面: {'あり' if blocked.get('captcha_seen') else 'なし'}",
+                  f"  停止時刻: {blocked.get('at', '')}",
+                  "  切り分け・対処:"]
+        lines += [f"    - {g}" for g in blocked.get("guidance", [])]
     failed = [s for s in manifest.get("sections", []) if s.get("status") != "done"]
     if failed:
         lines += ["", "未完了セクション (再実行で続きから撮れます):"]
@@ -1002,6 +1023,18 @@ def write_reports(folder: Path, job: GradeJob, manifest: dict, verify: dict) -> 
     check_rows = "".join(
         f"<tr><td>{'OK' if c['ok'] else 'NG'}</td><td>{html_mod.escape(c['name'])}</td>"
         f"<td>{html_mod.escape(str(c['detail']))}</td></tr>" for c in verify["checks"])
+    blocked = manifest.get("last_blocked")
+    blocked_html = ""
+    if blocked:
+        guidance = "".join(f"<li>{html_mod.escape(g)}</li>"
+                           for g in blocked.get("guidance", []))
+        blocked_html = (
+            "<h2>ブロックにより停止</h2>"
+            f"<p>理由: {html_mod.escape(str(blocked.get('reason', '')))}<br>"
+            f"HTTPステータス: {blocked.get('http_status') or '不明'}<br>"
+            f"ロボット判定画面: {'あり' if blocked.get('captcha_seen') else 'なし'}<br>"
+            f"停止時刻: {html_mod.escape(str(blocked.get('at', '')))}</p>"
+            f"<ul>{guidance}</ul>")
     doc = f"""<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">
 <title>完了レポート {html_mod.escape(job.folder_name)}</title>
 <style>body{{font-family:system-ui,sans-serif;margin:2rem;line-height:1.6}}
@@ -1013,6 +1046,7 @@ table{{border-collapse:collapse}}td,th{{border:1px solid #ccc;padding:.3rem .6re
 判定: <span class="{'ok' if verify['all_ok'] else 'ng'}">{'納品OK' if verify['all_ok'] else '要確認'}</span>
 ({html_mod.escape(verify['verified_at'])})</p>
 <h2>納品チェック</h2><table>{check_rows}</table>
+{blocked_html}
 <h2>セクション一覧</h2><table><tr><th>#</th><th>ファイル</th><th>タイトル</th>
 <th>状態</th><th>bytes</th><th>問題</th></tr>{rows}</table></body></html>"""
     (folder / REPORT_HTML_NAME).write_text(doc, encoding="utf-8")
@@ -1055,6 +1089,152 @@ CAPTCHA_HINTS = ("recaptcha", "g-recaptcha", "ロボット", "captcha",
                  "are you a robot", "verify you are human")
 
 
+def blocked_guidance(http_status: int = 0, captcha_seen: bool = False) -> list[str]:
+    """ブロック時の切り分け案内 (回避策ではなく正規の確認手順)。"""
+    lines = [
+        "まず通常のChromeで amayama を開いてみてください。"
+        "そちらでもロボット確認や403が出る場合は、この回線/IP自体が"
+        "制限されている可能性が高く、ツールの設定では直せません。",
+        "通常のChromeでは開けるのにツールだけ止まる場合は、"
+        "ツールが開いたブラウザ画面でロボット確認を手で解除してから"
+        "Enterを押してください。解除できた状態は専用プロファイルに残り、"
+        "次回以降はそのまま使えます。",
+        "解除できない・何度も判定される場合は、短時間に繰り返し実行せず、"
+        "数時間〜半日ほど時間を置いてから再実行してください。"
+        "叩き続けるほど制限が長引くことがあります。",
+        "再実行すれば撮影済みの続きから再開します (撮り直しにはなりません)。",
+        "職場・共有回線やVPN経由の場合は、回線管理者や依頼元に"
+        "アクセス制限の有無を確認してください。",
+    ]
+    if http_status == 429:
+        lines.insert(0, "HTTP 429 はアクセス過多への制限です。"
+                        "時間を置くのが先で、間隔を短くしないでください。")
+    elif http_status == 403:
+        lines.insert(0, "HTTP 403 はアクセス拒否です。ロボット判定画面が"
+                        "無いまま403の場合は、IP単位の制限の可能性が"
+                        "あります。")
+    if captcha_seen:
+        lines.insert(0, "ロボット判定画面が表示されています。"
+                        "自動突破はしません。人が解除できた場合だけ進みます。")
+    return lines
+
+
+class BlockedError(RuntimeError):
+    """403/429・解除できないロボット確認。再試行せず全体を止める。"""
+
+    def __init__(self, reason: str, http_status: int = 0,
+                 captcha_seen: bool = False, url: str = ""):
+        super().__init__(reason)
+        self.reason = reason
+        self.http_status = int(http_status or 0)
+        self.captcha_seen = bool(captcha_seen)
+        self.url = url
+
+    def to_dict(self) -> dict:
+        return {
+            "reason": self.reason,
+            "http_status": self.http_status,
+            "captcha_seen": self.captcha_seen,
+            "url": self.url,
+            "at": now_iso(),
+            "guidance": blocked_guidance(self.http_status, self.captcha_seen),
+        }
+
+
+def print_diagnostic_intro(opts) -> None:
+    """開始時の切り分け案内。"""
+    profile = resolve_profile_dir(opts)
+    print("\n--- ロボット判定の切り分け (開始前に確認) ---")
+    print("1. 通常のChromeで amayama が開けるか確認してください。")
+    print("   そちらでも判定される場合は回線/IP側の制限の可能性があり、")
+    print("   ツール側では直せません。時間を置いてください。")
+    print("2. ツールのブラウザでロボット確認が出たら、画面で手で解除して")
+    print("   Enterを押してください (自動突破はしません)。")
+    if profile is not None:
+        print(f"3. 解除できた状態は専用プロファイルに残ります: {profile}")
+        print("   (納品フォルダには入らないので、そのまま納品して大丈夫です)")
+    else:
+        print("3. --no-persistent のため、解除状態は次回に残りません。")
+    print("4. 解除できない場合は自動で止まります。繰り返し実行せず、")
+    print("   時間を置いてから再実行してください (続きから再開します)。")
+    if getattr(opts, "gentle", False):
+        print(f"穏やかモード: 間隔{opts.interval}秒・並列{opts.workers}・"
+              "スクロール少なめで進みます。")
+    print("------------------------------------------")
+
+
+def resolve_profile_dir(opts) -> Path | None:
+    """専用プロファイルの場所。納品フォルダ配下は拒否する。"""
+    if getattr(opts, "no_persistent", False):
+        return None
+    raw = getattr(opts, "profile_dir", "") or DEFAULT_PROFILE_DIR
+    profile = Path(raw).expanduser()
+    if not profile.is_absolute():
+        profile = (Path.cwd() / profile)
+    profile = profile.resolve()
+    output_root = Path(getattr(opts, "output_root", DEFAULT_OUTPUT_ROOT)
+                       ).expanduser()
+    if not output_root.is_absolute():
+        output_root = Path.cwd() / output_root
+    output_root = output_root.resolve()
+    if profile == output_root or output_root in profile.parents:
+        raise ValueError(
+            "ブラウザプロファイルは納品フォルダ配下に置けません: "
+            f"{profile} (保存先 {output_root} の外を指定してください)")
+    return profile
+
+
+def apply_gentle_preset(opts) -> dict:
+    """穏やかモードの実効値を適用し、変更内容を返す。"""
+    changes = {}
+    if not getattr(opts, "gentle", False):
+        opts.scroll_steps = getattr(opts, "scroll_steps", 0) or 0
+        return changes
+    if float(opts.interval) < GENTLE_INTERVAL:
+        changes["interval"] = (opts.interval, GENTLE_INTERVAL)
+        opts.interval = GENTLE_INTERVAL
+    if int(opts.workers) != 1:
+        changes["workers"] = (opts.workers, 1)
+        opts.workers = 1
+    if int(opts.retries) > 2:
+        changes["retries"] = (opts.retries, 2)
+        opts.retries = 2
+    if float(opts.backoff_base) < 5.0:
+        changes["backoff_base"] = (opts.backoff_base, 5.0)
+        opts.backoff_base = 5.0
+    opts.scroll_steps = 3
+    changes["scroll_steps"] = (0, 3)
+    return changes
+
+
+async def launch_context(pw, opts):
+    """(context, browser|None) を返す。既定は永続プロファイル。"""
+    launch_args = [] if opts.headless else ["--start-maximized"]
+    context_kwargs = dict(
+        viewport={"width": opts.viewport_width, "height": opts.viewport_height},
+        device_scale_factor=opts.scale,
+        locale="ja-JP",
+    )
+    profile = resolve_profile_dir(opts)
+    if profile is not None:
+        profile.mkdir(parents=True, exist_ok=True)
+        try:
+            context = await pw.chromium.launch_persistent_context(
+                str(profile), headless=opts.headless, args=launch_args,
+                **context_kwargs)
+        except Exception as exc:
+            raise RuntimeError(
+                "専用ブラウザプロファイルを開けませんでした。"
+                "前回のツール用ブラウザが開いたままの場合は閉じてから"
+                f"再実行してください (プロファイル: {profile})。詳細: {exc}"
+            ) from exc
+        print(f"専用ブラウザプロファイルを使用します: {profile}")
+        return context, None
+    browser = await pw.chromium.launch(headless=opts.headless, args=launch_args)
+    context = await browser.new_context(**context_kwargs)
+    return context, browser
+
+
 async def page_has_captcha(page) -> bool:
     try:
         content = (await page.content()).lower()
@@ -1086,31 +1266,115 @@ async def page_has_captcha(page) -> bool:
     return False
 
 
-async def wait_for_human_captcha(page, label: str = "") -> None:
-    """reCAPTCHA は自動突破しない。人が解除して Enter を押すまで待つ。"""
-    while await page_has_captcha(page):
+async def wait_for_human_captcha(page, label: str = "",
+                                 attempts: int = 2,
+                                 http_status: int = 0) -> bool:
+    """reCAPTCHA は自動突破しない。人が解除して Enter を押すまで待つ。
+
+    解除できないまま attempts 回 Enter されたら、叩き続けず
+    BlockedError で安全に止める。解除できたら True。
+    """
+    if not await page_has_captcha(page):
+        return True
+    for attempt in range(1, max(0, int(attempts)) + 1):
         print(f"\n⚠ ロボット確認が出ています{(' (' + label + ')') if label else ''}。"
-              "ブラウザ画面で認証を済ませてから、ここで Enter を押してください。")
-        await asyncio.get_running_loop().run_in_executor(None, input)
+              "ブラウザ画面で認証を済ませてから、ここで Enter を押してください。"
+              f" (解除確認 {attempt}/{attempts} 回目)")
+        print("  解除できない場合は、そのまま Enter を押すと安全に停止します。"
+              "繰り返し実行せず、時間を置いてください。")
+        try:
+            await asyncio.get_running_loop().run_in_executor(None, input)
+        except (EOFError, KeyboardInterrupt) as exc:
+            raise BlockedError(
+                "ロボット確認を解除できませんでした (入力待ちを中断)",
+                http_status=http_status, captcha_seen=True,
+                url=getattr(page, "url", "") or "") from exc
         await asyncio.sleep(1.0)
+        if not await page_has_captcha(page):
+            print("  ロボット確認が解除できました。続けます。")
+            return True
+    raise BlockedError(
+        "ロボット確認を解除できませんでした",
+        http_status=http_status, captcha_seen=True,
+        url=getattr(page, "url", "") or "")
 
 
-async def wait_rendered(page, timeout_ms: int = 15000) -> None:
-    """固定sleepではなく描画完了を待つ。"""
+def _captcha_attempts(opts) -> int:
+    """headless では人が解除できないため即停止にする。"""
+    if getattr(opts, "headless", False):
+        return 0
+    return max(0, int(getattr(opts, "captcha_attempts", 2)))
+
+
+async def goto_checked(page, url: str, opts, label: str = "") -> int:
+    """ページを開き、ブロックなら再試行せず BlockedError。
+
+    ロボット確認がある場合だけ人が解除し、解除後に1回だけ再読み込みする。
+    判定画面なしの403/429はIP制限の可能性として即停止する。
+    """
+    response = await page.goto(url, wait_until="domcontentloaded",
+                               timeout=opts.timeout * 1000)
+    status = response.status if response else 0
+    captcha = await page_has_captcha(page)
+    if status in (403, 429) and not captcha:
+        raise BlockedError(
+            f"HTTP {status} (アクセス制限の可能性)",
+            http_status=status, captcha_seen=False, url=url)
+    if captcha:
+        await wait_for_human_captcha(
+            page, label or url, attempts=_captcha_attempts(opts),
+            http_status=status)
+        # 人が解除できた場合だけ、内容を取り直すために1回再読み込み
+        reload_fn = getattr(page, "reload", None)
+        if reload_fn is not None:
+            response = await reload_fn(wait_until="domcontentloaded",
+                                       timeout=opts.timeout * 1000)
+        else:
+            response = await page.goto(url, wait_until="domcontentloaded",
+                                       timeout=opts.timeout * 1000)
+        status = response.status if response else 0
+        captcha = await page_has_captcha(page)
+        if status in (403, 429) or captcha:
+            raise BlockedError(
+                f"ロボット確認の後もアクセスできません (HTTP {status or '不明'})",
+                http_status=status, captcha_seen=captcha, url=url)
+    if status >= 400:
+        raise RuntimeError(f"HTTP {status}")
+    return status
+
+
+async def wait_rendered(page, timeout_ms: int = 15000,
+                        scroll_steps: int = 0) -> None:
+    """固定sleepではなく描画完了を待つ。
+
+    scroll_steps>0 のときは遅延読み込み用スクロールをその回数までに
+    抑える (穏やかモード)。0 は従来どおり下まで順にスクロールする。
+    """
     try:
         await page.wait_for_load_state("networkidle", timeout=min(timeout_ms, 8000))
     except Exception:
         pass  # 広告等で静止しないページでも先に進む
     try:
         await page.evaluate(
-            """async (timeout) => {
+            """async (arg) => {
+              const timeout = arg.timeout;
+              const maxSteps = arg.scrollSteps || 0;
               const deadline = Date.now() + timeout;
               // 遅延読み込み対策: 下までスクロールして戻る
+              // (穏やかモードでは回数を抑え、数か所だけ見る)
               const h = document.body ? document.body.scrollHeight : 0;
-              for (let y = 0; y < h; y += Math.max(400, innerHeight)) {
-                scrollTo(0, y);
-                await new Promise(r => setTimeout(r, 60));
-                if (Date.now() > deadline) break;
+              if (maxSteps > 0) {
+                for (let i = 1; i <= maxSteps; i++) {
+                  scrollTo(0, Math.floor(h * i / maxSteps));
+                  await new Promise(r => setTimeout(r, 120));
+                  if (Date.now() > deadline) break;
+                }
+              } else {
+                for (let y = 0; y < h; y += Math.max(400, innerHeight)) {
+                  scrollTo(0, y);
+                  await new Promise(r => setTimeout(r, 60));
+                  if (Date.now() > deadline) break;
+                }
               }
               scrollTo(0, 0);
               if (document.fonts && document.fonts.ready) {
@@ -1125,7 +1389,7 @@ async def wait_rendered(page, timeout_ms: int = 15000) -> None:
                 }))),
                 new Promise(r => setTimeout(r, Math.max(0, deadline - Date.now())))
               ]);
-            }""", timeout_ms)
+            }""", {"timeout": timeout_ms, "scrollSteps": int(scroll_steps or 0)})
     except Exception:
         pass
     await asyncio.sleep(0.25)  # 最後の描画の落ち着きだけ短く待つ
@@ -1135,16 +1399,17 @@ async def capture_one(page, entry: dict, folder: Path, opts) -> bool:
     """1セクション撮影。成功で True。品質NGは再撮影キュー行き (False)。"""
     tmp_path = folder / (entry["filename"] + ".tmp.png")
     final_path = folder / entry["filename"]
-    response = await page.goto(entry["url"], wait_until="domcontentloaded",
-                               timeout=opts.timeout * 1000)
-    status = response.status if response else 0
-    if status in (403, 429):
-        await wait_for_human_captcha(page, f"HTTP {status}")
-        raise RuntimeError(f"HTTP {status} (アクセス制限の可能性)")
-    if status >= 400:
-        raise RuntimeError(f"HTTP {status}")
-    await wait_for_human_captcha(page, entry["filename"])
-    await wait_rendered(page, timeout_ms=opts.timeout * 1000)
+    try:
+        status = await goto_checked(page, entry["url"], opts,
+                                    label=entry["filename"])
+    except BlockedError as exc:
+        entry.update(http_status=exc.http_status,
+                     captcha_seen=exc.captcha_seen, updated_at=now_iso())
+        raise
+    entry.update(http_status=status, captcha_seen=False,
+                 updated_at=now_iso())
+    await wait_rendered(page, timeout_ms=opts.timeout * 1000,
+                        scroll_steps=getattr(opts, "scroll_steps", 0))
     if opts.hide_banners:
         try:
             await page.evaluate(
@@ -1194,12 +1459,51 @@ async def _page_heading_and_body(page):
     return heading, body
 
 
+def write_blocked_diagnostic(output_root: Path, job: GradeJob,
+                             exc: BlockedError) -> dict:
+    """セクション取得前に止まった場合の診断を保存先直下に残す。
+
+    納品フォルダ (1グレード1フォルダ) には混ぜない。
+    """
+    output_root = Path(output_root)
+    output_root.mkdir(parents=True, exist_ok=True)
+    info = exc.to_dict()
+    info.update(folder_name=job.folder_name, grade_url=job.url or exc.url)
+    json_path = output_root / "blocked_diagnostic.json"
+    txt_path = output_root / "blocked_diagnostic.txt"
+    json_path.write_text(json.dumps(info, ensure_ascii=False, indent=2),
+                         encoding="utf-8")
+    lines = [
+        "amayama ブロック診断 (再試行で叩き続けないため即停止しました)",
+        f"グレード/フォルダ: {job.folder_name}",
+        f"URL: {job.url or exc.url or '-'}",
+        f"理由: {info['reason']}",
+        f"HTTPステータス: {info['http_status'] or '不明'}",
+        f"ロボット判定画面: {'あり' if info['captcha_seen'] else 'なし'}",
+        f"停止時刻: {info['at']}",
+        "",
+        "切り分け・対処:",
+    ] + [f"  - {g}" for g in info["guidance"]]
+    txt_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {"info": info, "json": str(json_path), "txt": str(txt_path)}
+
+
+def print_blocked(exc: BlockedError) -> None:
+    print(f"\n⛔ ブロックのため停止しました: {exc.reason}")
+    print(f"   HTTPステータス: {exc.http_status or '不明'} / "
+          f"ロボット判定画面: {'あり' if exc.captcha_seen else 'なし'}")
+    for g in blocked_guidance(exc.http_status, exc.captcha_seen):
+        print(f"   - {g}")
+
+
 async def capture_grade(context, job: GradeJob, opts) -> dict:
     """1グレード分: セクション取得 → 未撮影だけ撮影 → 検証・レポート。"""
     folder = safe_join(Path(opts.output_root), job.folder_name)
     folder.mkdir(parents=True, exist_ok=True)
     started_at = now_iso()
     page = await context.new_page()
+    manifest = None
+    blocked_info = None
     try:
         sections = None
         if job.url:
@@ -1211,10 +1515,9 @@ async def capture_grade(context, job: GradeJob, opts) -> dict:
                     "amayamaのグレードページURL"
                     "（/genuine-catalogs/epc/...）を指定してください")
             print(f"\n▶ {job.folder_name}: グレードページを開きます")
-            await page.goto(job.url, wait_until="domcontentloaded",
-                            timeout=opts.timeout * 1000)
-            await wait_for_human_captcha(page, "グレードページ")
-            await wait_rendered(page, timeout_ms=opts.timeout * 1000)
+            await goto_checked(page, job.url, opts, label="グレードページ")
+            await wait_rendered(page, timeout_ms=opts.timeout * 1000,
+                                scroll_steps=getattr(opts, "scroll_steps", 0))
             sections = extract_sections(await page.content(), page.url,
                                         opts.link_pattern or None)
         else:
@@ -1222,8 +1525,16 @@ async def capture_grade(context, job: GradeJob, opts) -> dict:
                   "選んで図面一覧を開いてください。")
             print("  URLのコピペは不要です。型式・グレード名は自動で読み取ります。")
             try:
-                await page.goto(EPC_HOME, wait_until="domcontentloaded",
-                                timeout=opts.timeout * 1000)
+                response = await page.goto(
+                    EPC_HOME, wait_until="domcontentloaded",
+                    timeout=opts.timeout * 1000)
+                status = response.status if response else 0
+                if status in (403, 429) or await page_has_captcha(page):
+                    print(f"  ⚠ 最初のページでロボット判定/制限が出ています"
+                          f" (HTTP {status or '不明'})。ブラウザ画面で"
+                          "手で解除できるか試してください。解除できない場合は"
+                          "通常のChromeでも開けるか確認し、時間を置いて"
+                          "ください (IP制限の可能性)。")
             except Exception as exc:
                 print(f"  （最初のページを開けませんでした: {exc}）")
             while True:
@@ -1239,8 +1550,11 @@ async def capture_grade(context, job: GradeJob, opts) -> dict:
                     print("  まだamayamaのカタログページではないようです。"
                           "車種 → 型式 → グレード と進んでから、もう一度Enterを押してください。")
                     continue
-                await wait_for_human_captcha(page, "グレードページ")
-                await wait_rendered(page, timeout_ms=opts.timeout * 1000)
+                await wait_for_human_captcha(
+                    page, "グレードページ",
+                    attempts=_captcha_attempts(opts))
+                await wait_rendered(page, timeout_ms=opts.timeout * 1000,
+                                    scroll_steps=getattr(opts, "scroll_steps", 0))
                 sections = extract_sections(await page.content(), url,
                                             opts.link_pattern or None)
                 if len(sections) < MIN_SECTIONS:
@@ -1289,16 +1603,21 @@ async def capture_grade(context, job: GradeJob, opts) -> dict:
 
         limiter = RateLimiter(opts.interval)
         semaphore = asyncio.Semaphore(max(1, opts.workers))
+        blocked_event = asyncio.Event()
         started = time.monotonic()
         done_count = already
         total = len(sections)
 
         async def worker(entry: dict):
-            nonlocal done_count
+            nonlocal done_count, blocked_info
             async with semaphore:
+                if blocked_event.is_set():
+                    return  # 未実施のまま残し、再実行で続きから
                 work_page = page if opts.workers == 1 else await context.new_page()
                 try:
                     for attempt in range(opts.retries + 1):
+                        if blocked_event.is_set():
+                            return
                         entry["attempts"] = entry.get("attempts", 0) + 1
                         try:
                             await limiter.wait()
@@ -1313,6 +1632,19 @@ async def capture_grade(context, job: GradeJob, opts) -> dict:
                                 save_manifest(folder, manifest)
                                 return
                             raise RuntimeError(entry.get("error") or "品質NG")
+                        except BlockedError as exc:
+                            # 403/429・解除不可の判定では再試行しない。
+                            # 残りも止め、manifest/reportに理由を残す。
+                            blocked_info = exc.to_dict()
+                            blocked_event.set()
+                            entry["status"] = "blocked"
+                            entry["error"] = str(exc)[:300]
+                            entry["http_status"] = exc.http_status
+                            entry["captcha_seen"] = exc.captcha_seen
+                            manifest["last_blocked"] = blocked_info
+                            save_manifest(folder, manifest)
+                            print_blocked(exc)
+                            return
                         except Exception as exc:  # noqa: BLE001 - 再試行して記録
                             entry["error"] = str(exc)[:300]
                             if attempt >= opts.retries:
@@ -1324,8 +1656,6 @@ async def capture_grade(context, job: GradeJob, opts) -> dict:
                                 save_manifest(folder, manifest)
                                 return
                             delay = backoff_delay(attempt, base=opts.backoff_base)
-                            if "429" in str(exc) or "403" in str(exc):
-                                delay = max(delay, 30.0)
                             print(f"  再試行 {attempt + 1}/{opts.retries}: "
                                   f"{entry['filename']} ({exc}) {delay:.1f}秒待機")
                             await asyncio.sleep(delay)
@@ -1338,7 +1668,7 @@ async def capture_grade(context, job: GradeJob, opts) -> dict:
         # 重複検出: 同一ハッシュが複数あれば1回だけ再撮影を試み、
         # それでも同じなら「本当に同じ図面」として記録して受け入れる。
         dup_groups = find_duplicates(manifest)
-        if dup_groups and not opts.no_retake_duplicates:
+        if dup_groups and not opts.no_retake_duplicates and not blocked_event.is_set():
             retake = [e for group in dup_groups for e in group[1:]]
             print(f"  重複の疑い {len(retake)} 件を再撮影します")
             for entry in retake:
@@ -1351,8 +1681,12 @@ async def capture_grade(context, job: GradeJob, opts) -> dict:
                     if "duplicate_confirmed" not in (e.get("problems") or []):
                         e.setdefault("problems", []).append("duplicate_confirmed")
 
-        save_manifest(folder, manifest)
         captured = sum(1 for s in manifest["sections"] if s["status"] == "done")
+        if blocked_info:
+            manifest["last_blocked"] = blocked_info
+        elif captured == len(sections):
+            manifest.pop("last_blocked", None)
+        save_manifest(folder, manifest)
         write_retention_meta(
             folder, job, len(sections), captured,
             completed=(captured == len(sections)),
@@ -1364,14 +1698,34 @@ async def capture_grade(context, job: GradeJob, opts) -> dict:
         write_reports(folder, job, manifest, verify)
         result = {"folder": str(folder), "folder_name": job.folder_name,
                   "expected": len(sections), "captured": captured,
-                  "all_ok": verify["all_ok"], "verify": verify}
-        if opts.zip:
+                  "all_ok": verify["all_ok"] and not blocked_info,
+                  "verify": verify, "blocked": bool(blocked_info)}
+        if blocked_info:
+            result["blocked_info"] = blocked_info
+            result["error"] = blocked_info["reason"]
+        if opts.zip and not blocked_info:
             result["zip"] = str(zip_folder(folder))
             print(f"  zip: {result['zip']}")
-        print(f"  完了: {captured}/{len(sections)} 枚 "
-              f"({'納品OK' if verify['all_ok'] else '要確認: report.txt 参照'})")
+        elif opts.zip and blocked_info:
+            print("  ブロック停止のためzip化はしません (未完了のため)。")
+        if blocked_info:
+            print(f"  ブロック停止: {captured}/{len(sections)} 枚まで撮影済み。"
+                  "時間を置いて再実行すると続きから撮ります。")
+        else:
+            print(f"  完了: {captured}/{len(sections)} 枚 "
+                  f"({'納品OK' if verify['all_ok'] else '要確認: report.txt 参照'})")
         print(f"  フォルダ: {folder}")
         return result
+    except BlockedError as exc:
+        # セクション取得前に止まった場合。診断を残して安全に終了する。
+        diag = write_blocked_diagnostic(Path(opts.output_root), job, exc)
+        print_blocked(exc)
+        print(f"  診断: {diag['txt']}")
+        return {"folder": str(Path(opts.output_root)),
+                "folder_name": job.folder_name, "expected": 0, "captured": 0,
+                "all_ok": False, "blocked": True,
+                "blocked_info": diag["info"], "error": exc.reason,
+                "diagnostic": diag}
     finally:
         await page.close()
 
@@ -1386,21 +1740,30 @@ async def run_jobs(jobs: list[GradeJob], opts) -> list[dict]:
         bootstrap_playwright()
         from playwright.async_api import async_playwright
 
+    apply_gentle_preset(opts)
+    print_diagnostic_intro(opts)
     results = []
     async with async_playwright() as pw:
-        launch_args = [] if opts.headless else ["--start-maximized"]
-        browser = await pw.chromium.launch(headless=opts.headless, args=launch_args)
-        context = await browser.new_context(
-            viewport={"width": opts.viewport_width, "height": opts.viewport_height},
-            device_scale_factor=opts.scale,
-            locale="ja-JP",
-        )
+        context, browser = await launch_context(pw, opts)
         try:
             for i, job in enumerate(jobs, start=1):
                 if len(jobs) > 1:
                     print(f"\n=== キュー {i}/{len(jobs)} ===")
                 try:
-                    results.append(await capture_grade(context, job, opts))
+                    result = await capture_grade(context, job, opts)
+                    results.append(result)
+                    if result.get("blocked"):
+                        print("ブロックのため、残りのキューは実行せず停止します。"
+                              "時間を置いて再実行してください。")
+                        break
+                except BlockedError as exc:
+                    print_blocked(exc)
+                    results.append({"folder_name": job.folder_name,
+                                    "error": exc.reason, "all_ok": False,
+                                    "blocked": True,
+                                    "blocked_info": exc.to_dict(),
+                                    "expected": 0, "captured": 0})
+                    break
                 except Exception as exc:  # noqa: BLE001 - 次のグレードへ進む
                     print(f"✗ {job.folder_name}: {exc}")
                     results.append({"folder_name": job.folder_name,
@@ -1408,7 +1771,8 @@ async def run_jobs(jobs: list[GradeJob], opts) -> list[dict]:
                                     "expected": 0, "captured": 0})
         finally:
             await context.close()
-            await browser.close()
+            if browser is not None:
+                await browser.close()
     return results
 
 
@@ -1588,12 +1952,28 @@ def build_parser() -> argparse.ArgumentParser:
                    default=DEFAULT_OUTPUT_ROOT, help="保存先の親フォルダ (既定 ~/amayama_shots)")
     p.add_argument("--interval", "--delay", dest="interval", type=float,
                    default=DEFAULT_INTERVAL,
-                   help="ページ間の待ち時間・秒 (既定1.5。短くしすぎない)")
+                   help="ページ間の待ち時間・秒 (穏やかモード既定では最低5秒)")
     p.add_argument("--workers", type=int, default=1,
-                   help="並列タブ数 (既定1=安全側。最大3)")
-    p.add_argument("--retries", type=int, default=3)
-    p.add_argument("--backoff-base", type=float, default=2.0)
+                   help="並列タブ数 (既定1=安全側。最大3。穏やかモードでは1固定)")
+    p.add_argument("--gentle", action=argparse.BooleanOptionalAction,
+                   default=True,
+                   help="穏やかモード (既定ON: 間隔5秒以上・並列1・"
+                        "再試行少なめ・スクロール少なめ)。--no-gentleで従来動作")
+    p.add_argument("--profile-dir", default="",
+                   help="専用ブラウザプロファイルの場所 "
+                        f"(既定 {DEFAULT_PROFILE_DIR}。納品フォルダ配下は不可)")
+    p.add_argument("--no-persistent", action="store_true",
+                   help="プロファイルを保持しない (解除状態が次回に残らない)")
+    p.add_argument("--captcha-attempts", type=int, default=2,
+                   help="ロボット確認の解除確認回数 (超えたら安全に停止)")
+    p.add_argument("--retries", type=int, default=3,
+                   help="ブロック以外の失敗の再試行回数 (穏やかモードでは最大2)")
+    p.add_argument("--backoff-base", type=float, default=2.0,
+                   help="再試行間隔の基準秒 (穏やかモードでは最低5秒)")
     p.add_argument("--timeout", type=int, default=45, help="ページ読み込みタイムアウト秒")
+    p.add_argument("--scroll-steps", type=int, default=0,
+                   help="描画待ちスクロール回数の上限 (0=従来どおり全域。"
+                        "穏やかモードでは3)")
     p.add_argument("--scale", type=float, default=1.0,
                    help="撮影解像度倍率 (既定1=現行互換。2で高解像度)")
     p.add_argument("--viewport-width", type=int, default=1440)
@@ -1642,10 +2022,16 @@ def apply_config(opts, config: dict) -> None:
         "retention_days": "retention_days", "limit": "limit",
         "list_only": "list_only", "no_open": "no_open",
         "delay": "interval", "out": "output_root",
+        "gentle": "gentle", "profile_dir": "profile_dir",
+        "no_persistent": "no_persistent",
+        "captcha_attempts": "captcha_attempts",
+        "scroll_steps": "scroll_steps", "backoff_base": "backoff_base",
     }
     for key, attr in mapping.items():
         if key in config and config[key] not in (None, ""):
             setattr(opts, attr, config[key])
+    if "persistent" in config and config["persistent"] is not None:
+        opts.no_persistent = not bool(config["persistent"])
     if config.get("queue"):
         opts._config_queue = config["queue"]
 
@@ -1663,8 +2049,17 @@ def main(argv: list[str] | None = None) -> int:
         apply_config(opts, config_from_b64(opts.config_b64))
     opts.workers = max(1, min(3, int(opts.workers)))
     opts.interval = max(0.0, float(opts.interval))
+    opts.retries = max(0, int(opts.retries))
+    opts.captcha_attempts = max(0, int(opts.captcha_attempts))
+    # 穏やかモードを実効値へ (画面から interval=1.5 等が来ても安全側に寄せる)
+    apply_gentle_preset(opts)
     if opts.interval < 0.5:
         print("⚠ 間隔が0.5秒未満です。レート制限/reCAPTCHAを誘発しやすいため注意してください。")
+    try:
+        resolve_profile_dir(opts)  # 納品フォルダ配下指定を撮影前に弾く
+    except ValueError as exc:
+        print(f"✗ {exc}")
+        return 2
 
     if opts.make_launcher:
         source = Path(__file__).read_bytes()
@@ -1672,6 +2067,9 @@ def main(argv: list[str] | None = None) -> int:
                   "grade": opts.grade, "folder": opts.folder,
                   "drive_url": opts.drive_url, "interval": opts.interval,
                   "workers": opts.workers, "zip": opts.zip,
+                  "gentle": opts.gentle, "profile_dir": opts.profile_dir,
+                  "no_persistent": opts.no_persistent,
+                  "captcha_attempts": opts.captcha_attempts,
                   "price": opts.price, "retention_days": opts.retention_days,
                   "script_url": SCRIPT_URL_DEFAULT}
         if opts.make_launcher == "bat":
@@ -1727,7 +2125,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     print(f"amayama 図面スクショ 鬼強化版 {VERSION}")
-    print(f"対象 {len(jobs)} グレード / 間隔 {opts.interval}秒 / 並列 {opts.workers}")
+    print(f"対象 {len(jobs)} グレード / 間隔 {opts.interval}秒 / 並列 {opts.workers}"
+          f" / 穏やかモード {'ON' if opts.gentle else 'OFF'}")
     results = asyncio.run(run_jobs(jobs, opts))
 
     summary_path = Path(opts.output_root) / "queue_report.json"
@@ -1738,13 +2137,19 @@ def main(argv: list[str] | None = None) -> int:
     ok_all = all(r.get("all_ok") for r in results)
     total_expected = sum(r.get("expected", 0) for r in results)
     total_captured = sum(r.get("captured", 0) for r in results)
+    blocked_any = any(r.get("blocked") for r in results)
     print(f"\n総括: {total_captured}/{total_expected} 枚 / "
           f"{'全グレード納品OK' if ok_all else '要確認あり (各 report.txt 参照)'}")
+    if blocked_any:
+        print("ブロックで停止しました。繰り返し実行せず、時間を置いてから"
+              "再実行してください (続きから再開します)。")
     if not opts.no_open and results:
         target = (Path(results[0]["folder"]) if len(results) == 1
                   and results[0].get("folder") else Path(opts.output_root))
         if target.exists():
             open_folder(target)
+    if blocked_any:
+        return 4  # ブロック停止 (時間を置いて再実行)
     if results and all(r.get("expected", 0) == 0 and r.get("error")
                        for r in results):
         return 3

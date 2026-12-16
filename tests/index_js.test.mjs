@@ -119,6 +119,23 @@ const testCode = `
   assert.equal(secs[0].filename, "001_engine-1101.png");
   assert.equal(secs[1].filename, "002_fuel-1201.png");
 
+  // 穏やかモード: 既定ON (旧保存データでも) で設定JSONに渡る
+  assert.equal(document.getElementById("inGentle").checked, true,
+    "gentle default ON");
+  const gentleCfg = launcherConfig();
+  assert.equal(gentleCfg.gentle, true, "config gentle=true");
+  assert.equal(gentleCfg.persistent, true, "config persistent=true");
+  assert.equal(gentleCfg.captcha_attempts, 2, "config captcha_attempts=2");
+  document.getElementById("inGentle").checked = false;
+  assert.equal(launcherConfig().gentle, false, "config gentle=false when OFF");
+  renderGentleNote();
+  assert.ok(document.getElementById("gentleNote").textContent.includes("OFF"),
+    "gentle OFF warning shown");
+  document.getElementById("inGentle").checked = true;
+  renderGentleNote();
+  assert.ok(document.getElementById("gentleNote").textContent.includes("最低5秒"),
+    "gentle ON note shown");
+
   // ランチャー: 最新取得 + 埋め込みフォールバック + 設定base64
   const cfg = launcherConfig({grade: '危険" & del'});
   const bat = makeBat(cfg);
